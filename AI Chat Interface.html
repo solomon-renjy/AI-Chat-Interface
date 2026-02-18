@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Chat Interface</title>
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Markdown Parser -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+  <!-- Highlight.js -->
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+
+  <style>
+    body { font-family: system-ui, sans-serif; }
+    .typing::after {
+      content: "▋";
+      animation: blink 1s infinite;
+    }
+    @keyframes blink {
+      0%, 50%, 100% { opacity: 1; }
+      25%, 75% { opacity: 0; }
+    }
+  </style>
+</head>
+
+<body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="flex justify-between items-center p-4 border-b border-gray-700">
+    <h1 class="text-xl font-semibold">AI Chat</h1>
+    <div class="space-x-2">
+      <button id="clearBtn" class="px-3 py-1 bg-red-500 text-white rounded">Clear</button>
+      <button id="themeBtn" class="px-3 py-1 bg-gray-700 text-white rounded">Toggle Theme</button>
+    </div>
+  </header>
+
+  <!-- Chat Area -->
+  <main id="chat" class="flex-1 overflow-y-auto p-4 space-y-4"></main>
+
+  <!-- Input -->
+  <footer class="p-4 border-t border-gray-700">
+    <div class="flex gap-2">
+      <textarea id="input" rows="1"
+        class="flex-1 resize-none p-2 rounded bg-gray-200 dark:bg-gray-800 focus:outline-none"
+        placeholder="Type a message..."></textarea>
+      <button id="sendBtn" class="px-4 py-2 bg-blue-600 text-white rounded">Send</button>
+      <button id="abortBtn" class="px-4 py-2 bg-yellow-500 text-white rounded hidden">Abort</button>
+    </div>
+  </footer>
+
+<script>
+/* ================================
+   IndexedDB Setup
+================================ */
+const DB_NAME = "ChatDB";
+const STORE_NAME = "messages";
+let db;
+
+const request = indexedDB.open(DB_NAME, 1);
+
+request.onupgradeneeded = e => {
+  db = e.target.result;
+  db.createObjectStore(STORE_NAME, { autoIncrement: true });
+};
+
+request.onsuccess = e => {
+  db = e.target.result;
+  loadMessages();
+};
+
+function saveMessage(message) {
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).add(message);
+}
+
+function loadMessages() {
+  const tx = db.transaction(STORE_NAME, "readonly");
+  const store = tx.objectStore(STORE_NAME);
+  const request = store.openCursor();
+  request.onsuccess = e => {
+    const cursor = e.target.result;
+    if (cursor) {
+      renderMessage(cursor.value.role, cursor.value.content);
+      cursor.continue();
+    }
+  };
+}
+
+function clearMessages() {
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).clear();
+  document.getElementById("chat").innerHTML = "";
+}
+
+/* ================================
+   UI Rendering
+================================ */
+const chatEl = document.getElementById("chat");
+
+function renderMessage(role, content, streaming = false) {
+  const wrapper = document.createElement("div");
+  wrapper.className = role === "user"
+    ? "text-right"
+    : "text-left";
+
+  const bubble = document.createElement("div");
+  bubble.className = `
+    inline-block px-4 py-2 rounded-lg max-w-xl whitespace-pre-wrap
+    ${role === "user"
+      ? "bg-blue-600 text-white"
+      : "bg-gray-300 dark:bg-gray-800"}
+  `;
+
+  if (streaming) bubble.classList.add("typing");
+
+  bubble.innerHTML = marked.parse(content);
+  wrapper.appendChild(bubble);
+  chatEl.appendChild(wrapper);
+  chatEl.scrollTop = chatEl.scrollHeight;
+
+  document.querySelectorAll("pre code").forEach(block => {
+    hljs.highlightElement(block);
+  });
+
+  return bubble;
+}
+
+/* ================================
+   SSE Streaming
+================================ */
+let controller;
+
+async function streamResponse(prompt) {
+  controller = new AbortController();
+  document.getElementById("abortBtn").classList.remove("hidden");
+
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: prompt }),
+    signal: controller.signal
+  });
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+
+  let assistantBubble = renderMessage("assistant", "", true);
+  let fullText = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    const chunk = decoder.decode(value);
+    fullText += chunk;
+    assistantBubble.innerHTML = marked.parse(fullText);
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
+  assistantBubble.classList.remove("typing");
+  saveMessage({ role: "assistant", content: fullText });
+  document.getElementById("abortBtn").classList.add("hidden");
+}
+
+/* ================================
+   Event Listeners
+================================ */
+document.getElementById("sendBtn").onclick = async () => {
+  const input = document.getElementById("input");
+  const text = input.value.trim();
+  if (!text) return;
+
+  renderMessage("user", text);
+  saveMessage({ role: "user", content: text });
+
+  input.value = "";
+  await streamResponse(text);
+};
+
+document.getElementById("abortBtn").onclick = () => {
+  controller.abort();
+  document.getElementById("abortBtn").classList.add("hidden");
+};
+
+document.getElementById("clearBtn").onclick = clearMessages;
+
+document.getElementById("themeBtn").onclick = () => {
+  document.documentElement.classList.toggle("dark");
+};
+</script>
+
+</body>
+</html>
